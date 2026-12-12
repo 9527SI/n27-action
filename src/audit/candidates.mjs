@@ -1,5 +1,17 @@
-import { digestPrefix } from './digest.mjs';
+import { digestSample } from './digest.mjs';
 import { runQueue } from './queue.mjs';
+
+// Reserve one known ID per digest. Prefer a file with links outside its
+// project (-1), then the earliest project. A later digest can displace the
+// previous baseline, so arrival order never changes which project gets credit.
+// An unknown identity (undefined) cannot establish or replace the baseline.
+export function assignExtra(bytes, baseline, project, size) {
+  if (project === undefined) return baseline;
+  if (baseline === undefined) return project;
+  const extra = Math.max(baseline, project);
+  if (extra >= 0) bytes[extra] += size;
+  return Math.min(baseline, project);
+}
 
 function collect(index, key, file, groups) {
   const prior = index.get(key);
@@ -47,8 +59,8 @@ export class Candidates {
   }
 }
 
-// Compare the first 16 KiB only for files of at least 1 MiB. A unique
-// prefix rules out all peers of that length on that device. Re-open every
+// Sample the ends only for files of at least 1 MiB. A unique
+// sample rules out all peers of that length on that device. Re-open every
 // remaining candidate against its original snapshot for a full digest.
 export async function screenLargeFiles(groups, buffers, signal, progress) {
   const large = [];
@@ -61,15 +73,16 @@ export async function screenLargeFiles(groups, buffers, signal, progress) {
   groups.length = kept;
   function* candidates() {
     while (large.length) {
-      const files = large.pop(), prefixes = new Map();
-      while (files.length) yield { file: files.pop(), prefixes };
+      const files = large.pop(), samples = new Map();
+      while (files.length) yield { file: files.pop(), samples };
     }
   }
   const work = candidates();
   await runQueue(buffers, async (buffer, stop) => {
-    for (const { file, prefixes } of work) {
+    for (const { file, samples } of work) {
       stop.throwIfAborted();
-      collect(prefixes, await digestPrefix(file, buffer, stop, progress), file, groups);
+      const sample = await digestSample(file, buffer, stop, progress);
+      if (sample !== null) collect(samples, sample, file, groups);
     }
   }, signal);
 }

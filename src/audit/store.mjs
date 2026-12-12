@@ -2,7 +2,7 @@ import { lstat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { info, localDirectory, physicalPath } from '../project.mjs';
 import { storeLocation, versionedStore } from '../store.mjs';
-import { countAlias, linkKey } from './links.mjs';
+import { countAlias, linkKey, linkSnapshot } from './links.mjs';
 import { concurrency, runQueue } from './queue.mjs';
 import { walk } from './walk.mjs';
 
@@ -59,7 +59,9 @@ async function lookupFiles(root, directories, copies, visit, signal, progress) {
           missing.add(shard);
           continue;
         }
-        directories.set(shard, localDirectory(shard));
+        const directory = localDirectory(shard);
+        if (directory.dev !== device) throw new Error('Unexpected device in store content directory.');
+        directories.set(shard, directory);
       }
       for (const suffix of ['', '-exec']) {
         const path = join(shard, address.slice(2) + suffix);
@@ -84,10 +86,10 @@ async function lookupFiles(root, directories, copies, visit, signal, progress) {
   return addresses;
 }
 
-export async function measureStore(folders, nodes, projectBytes, { signal, copies, progress, lookupDirectories }) {
+export async function measureStore(folders, nodes, projectBytes, { signal, copies, progress, accept, lookupDirectories }) {
   let files = 0, sharedFiles = 0, logical = 0n, unique = 0n, shared = 0n;
   function visit(_, stat, group) {
-    const { nlink, size } = stat;
+    const { size } = stat;
     files++;
     logical += size;
     const key = linkKey(stat);
@@ -95,7 +97,9 @@ export async function measureStore(folders, nodes, projectBytes, { signal, copie
       const prior = nodes.get(key);
       if (lookupDirectories && prior?.file?.storeGroup !== group) return;
       if (!prior) {
-        nodes.set(key, { nlink, size, remaining: nlink - 1n, inStore: true });
+        const entry = linkSnapshot(stat);
+        entry.inStore = true;
+        nodes.set(key, entry);
       } else {
         countAlias(prior, stat);
         if (prior.inStore) return;
@@ -125,8 +129,8 @@ export async function measureStore(folders, nodes, projectBytes, { signal, copie
         // Mark file IDs shared before considering a same-size match.
         visit(path, stat);
         return copies.candidate(folder, path, stat, stop);
-      }, signal, { progress });
-    } else await walk(folder, visit, signal, { progress });
+      }, signal, { progress, accept });
+    } else await walk(folder, visit, signal, { progress, accept });
   }
   return {
     files, logicalBytes: String(logical), uniqueFileBytes: String(unique),

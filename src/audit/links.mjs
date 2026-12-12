@@ -1,7 +1,14 @@
 export const linkKey = s => s.nlink > 1n && s.ino !== 0n ? s.dev + ':' + s.ino : null;
 
+// The same ID can be observed in another project or later in the store.
+// Keep only its identity checks, never a second copy of the path or data.
+export function linkSnapshot({ size, nlink, mtimeNs, ctimeNs }, file) {
+  return { file, size, nlink, mtimeNs, ctimeNs, remaining: nlink - 1n };
+}
+
 export function countAlias(entry, stat) {
-  if (stat.nlink !== entry.nlink || stat.size !== entry.size || !entry.remaining) {
+  if (stat.nlink !== entry.nlink || stat.size !== entry.size || !entry.remaining ||
+      stat.mtimeNs !== entry.mtimeNs || stat.ctimeNs !== entry.ctimeNs) {
     throw new Error('Hard links changed during audit. Pause other writers and rerun.');
   }
   return --entry.remaining;
@@ -22,7 +29,7 @@ export class LinkScope {
       nlink === 1n ? this.#within : this.#outside;
     row.files++;
     row.bytes += size;
-    return row === this.#outside ? { file, size, nlink, remaining: nlink - 1n } : null;
+    return row === this.#outside ? linkSnapshot(stat, file) : null;
   }
 
   again(entry, stat) {

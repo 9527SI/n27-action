@@ -15,16 +15,22 @@ export function digest(file, buffer, signal, { address, progress } = {}) {
   return hashBytes(file, buffer, file.size, signal, address, progress);
 }
 
-// A prefix can rule out equality but cannot establish it. Only digest()
+// A sample can rule out equality but cannot establish it. Only digest()
 // above may be used for backup verification or counting duplicate bytes.
-export function digestPrefix(file, buffer, signal, progress) {
-  return hashBytes(file, buffer, 16384n, signal, undefined, progress);
+export function digestSample(file, buffer, signal, progress) {
+  // Keep a sequential prefix for offsets outside JS safe integers.
+  const tail = file.size <= BigInt(Number.MAX_SAFE_INTEGER) ? 8192n : 0n;
+  return hashBytes(file, buffer, 16384n, signal, undefined, progress, tail);
 }
 
-async function hashBytes(file, buffer, length, signal, address, progress) {
+async function hashBytes(file, buffer, length, signal, address, progress, tail = 0n) {
   signal?.throwIfAborted();
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
-  const handle = await open(file.path, flags);
+  // Only folder scans may skip an unavailable open. Once the file is
+  // open, any snapshot mismatch, read error or cancellation stays fatal.
+  const task = open(file.path, flags);
+  const handle = await (file.unavailable ? task.catch(file.unavailable) : task);
+  if (!handle) return null;
   try {
     checkSnapshot(file, await handle.stat(stats));
     const hash = createHash('sha256');
@@ -32,7 +38,12 @@ async function hashBytes(file, buffer, length, signal, address, progress) {
     let left = length;
     while (left > 0n) {
       signal?.throwIfAborted();
-      const { bytesRead } = await handle.read(buffer, 0, left < capacity ? Number(left) : buffer.length, null);
+      // Read both ends on one verified handle. A short read must stay
+      // in its own region, including when the buffer is unusually small.
+      const atEnd = left <= tail;
+      const span = atEnd ? left : left - tail;
+      const position = atEnd ? Number(file.size - left) : null;
+      const { bytesRead } = await handle.read(buffer, 0, span < capacity ? Number(span) : buffer.length, position);
       if (!bytesRead) break;
       const chunk = buffer.subarray(0, bytesRead);
       hash.update(chunk);

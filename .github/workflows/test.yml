@@ -105,4 +105,41 @@ jobs:
           for (const path of ['web/node_modules/lib/first','api/node_modules/lib/first','api/node_modules/lib/copy']) {
             assert.equal(fs.readFileSync(process.env.FIXTURE + '/' + path, 'utf8'), 'shared');
           }"
+      - name: Prepare large files with matching headers and different contents
+        env:
+          FIXTURE: ${{ steps.sample.outputs.dir }}
+        run: |
+          node -e "const fs = require('node:fs');
+          const dir = process.env.FIXTURE + '/large/node_modules/lib/';
+          fs.mkdirSync(dir, {recursive:true});
+          const data = Buffer.alloc(1048576, 5);
+          const write = name => fs.writeFileSync(dir + name, data, {flag:'wx'});
+          write('original');
+          fs.linkSync(dir + 'original', dir + 'alias');
+          write('copy');
+          data[data.length - 1]++;
+          write('tail');
+          data[data.length - 1]--;
+          data[data.length / 2]++;
+          write('middle')"
+      - name: Verify matching ends still require a full digest
+        id: large
+        uses: ./
+        with:
+          projects: ${{ steps.sample.outputs.dir }}/large
+          package: lib
+          expect-folder: present
+          max-unique-file-bytes: '4194304'
+          max-duplicate-bytes: '1048576'
+      - name: Count one hard link and one independent copy
+        env:
+          LARGE: ${{ toJSON(steps.large.outputs) }}
+        run: |
+          node -e "const assert = require('node:assert/strict');
+          const report = JSON.parse(process.env.LARGE);
+          assert.equal(report['logical-bytes'], '5242880');
+          assert.equal(report['unique-file-bytes'], '4194304');
+          assert.equal(report['hardlink-reuse-bytes'], '1048576');
+          assert.equal(report['duplicate-bytes'], '1048576');
+          assert.equal(report['over-budget'], 'false')"
       - run: git diff --exit-code HEAD

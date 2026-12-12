@@ -33,6 +33,8 @@ Suppose two apps share a 6-byte file by hard link. One app also has a separate 6
 
 **Already hard-linked** measures reuse inside the scan. A single project can show zero here and still share files with an external store. Use `link-scope` to detect other links without finding or reading their targets. File lengths cannot predict free disk space. Copy-on-write files may already share blocks.
 
+An exact content match requires a whole-file digest. Two 1 MiB files with matching headers and tails can still differ in the middle. The [large-file test](https://github.com/9527SI/n27-action/blob/main/.github/workflows/test.yml) checks that only a complete copy counts toward the duplicate limit. Pause other writes during the audit. If the same linked file changes between observations, rerun the job on a stable checkout.
+
 ## Set a pull request budget
 
 Choose two directories that each contain a physical `node_modules`. This example allows up to 100 MiB in same-volume duplicates. Exactly 100 MiB passes. The step writes its summary and outputs before failing a budget.

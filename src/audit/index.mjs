@@ -2,11 +2,11 @@ import { lstat, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { localDirectory, sameEntry } from '../project.mjs';
 import { digest } from './digest.mjs';
-import { Candidates, screenLargeFiles } from './candidates.mjs';
+import { assignExtra, Candidates, screenLargeFiles } from './candidates.mjs';
 import { linkKey, LinkScope, ProjectSharing } from './links.mjs';
 import { concurrency, runQueue } from './queue.mjs';
 import { PackageFootprints, PackageTotals } from './packages.mjs';
-import { walk } from './walk.mjs';
+import { physicalEntries, walk } from './walk.mjs';
 import { AuditProgress } from './progress.mjs';
 import { StoreCopies } from './store-copies.mjs';
 import { storeFolders, measureStore } from './store.mjs';
@@ -34,7 +34,7 @@ function promote(leaders, group, top) {
   if (leaders.length > top) leaders.pop();
 }
 
-async function compareContents(groups, roots, { top, signal, packages, copies, progress }) {
+async function compareContents(groups, roots, { top, signal, packages, copies, progress, copyTotals }) {
   let duplicate = 0n;
   const leaders = [];
   if (!groups.length) return { duplicate, leaders };
@@ -52,7 +52,13 @@ async function compareContents(groups, roots, { top, signal, packages, copies, p
     for (const { file, bucket } of work) {
       stop.throwIfAborted();
       const key = copies ? await copies.project(file, buffer, stop) : await digest(file, buffer, stop, { progress });
+      if (key === null) continue;
       const { seen } = bucket;
+      if (copyTotals) {
+        if (seen.has(key)) duplicate += file.size;
+        seen.set(key, assignExtra(copyTotals, seen.get(key), file.copyProject, file.size));
+        continue;
+      }
       if (!top && !packages) {
         if (seen.has(key)) duplicate += file.size;
         else seen.set(key, true);
@@ -154,7 +160,11 @@ export function validateStoreComparison({ compareStore, includeStore, lookupStor
 }
 
 export async function audit(paths, { top = 0, topPackages = 0, largestPackages = 0, linksOnly = false, linkScope = false,
-  projectSharing = false, redact = false, signal, onProgress, includeStore, lookupStore, compareStore = false, package: packageName } = {}) {
+  projectSharing = false, projectCopies = false, scanEntry = physicalEntries(), scanError, redact = false, signal, onProgress,
+  includeStore, lookupStore, compareStore = false, package: packageName } = {}) {
+  if (projectCopies && (top || topPackages || linksOnly || !linkScope || !projectSharing)) {
+    throw new Error('Project copy ranking requires a full scan with project sharing and link scope.');
+  }
   validateStoreComparison({ compareStore, includeStore, lookupStore, linksOnly });
   validateRankings({ top, topPackages, largestPackages, linksOnly, package: packageName });
   const packages = topPackages ? new PackageTotals() : null;
@@ -172,12 +182,14 @@ export async function audit(paths, { top = 0, topPackages = 0, largestPackages =
     verifyRoots(directories);
   }, signal) : null;
   if (progress) await progress.stage('projects');
+  const copyTotals = projectCopies ? Array(roots.length).fill(0n) : null;
   const sharing = projectSharing ? new ProjectSharing(roots.length, linkScope) : null;
-  const scope = linkScope || folders || footprints || sharing ? new LinkScope() : null;
+  const scope = new LinkScope();
   const projects = [], nodes = new Map(), candidates = new Candidates();
   let logical = 0n, unique = 0n;
   for (const [project, root] of roots.entries()) {
     let projectBytes = 0n, files = 0;
+    const unavailable = scanError ? error => scanError(error, project) : undefined;
     const matchedFolders = await walk(join(root, 'node_modules'), (path, s, owner) => {
       projectBytes += s.size;
       files++;
@@ -185,11 +197,14 @@ export async function audit(paths, { top = 0, topPackages = 0, largestPackages =
       const entry = key ? nodes.get(key) : undefined;
       if (entry !== undefined) {
         // Parallel traversal must not change which alias appears in --top.
-        const prior = scope ? scope.again(entry, s) : entry;
+        const prior = scope.again(entry, s);
         sharing?.again(project, entry);
         footprints?.again(entry, owner);
         if (prior) {
           if (prior.project === project && path < prior.path) prior.path = path;
+          // Projects are walked sequentially. Only the final alias of an ID
+          // seen within one project can make it eligible for this ranking.
+          if (copyTotals && !entry.remaining && prior.project === project) prior.copyProject = project;
           if (packages && prior.owner !== owner) prior.owner = undefined;
         }
         return;
@@ -200,19 +215,26 @@ export async function audit(paths, { top = 0, topPackages = 0, largestPackages =
       if (!linksOnly && s.size) {
         const { dev, ino, size, mtimeNs, ctimeNs } = s;
         const file = { path, dev, ino, size, mtimeNs, ctimeNs, project };
+        if (unavailable) file.unavailable = unavailable;
         if (packages) file.owner = owner;
+        if (copyTotals && ino && s.nlink > 0n) file.copyProject = key ? -1 : project;
         candidates.add(file);
-        if (top || packages || compare) reference = file;
+        if (top || packages || compare || (copyTotals && key)) reference = file;
       }
       const file = reference;
-      if (scope) reference = scope.first(s, reference);
+      // Even a plain audit must validate aliases. Single-link files
+      // only need link accounting when the report requests it.
+      reference = key || linkScope ? scope.first(s, reference) : null;
       const projectRow = sharing?.first(project, s, reference);
       if (compare && file && (row || projectRow)) file.attribution = { row, project: projectRow, next: null };
       if (key) {
         if (footprints) reference.package = row;
         nodes.set(key, reference);
       }
-    }, signal, { packageName, rankPackages: topPackages || largestPackages, progress });
+    }, signal, {
+      packageName, rankPackages: topPackages || largestPackages, progress,
+      unavailable, accept: stat => scanEntry(stat, project),
+    });
     logical += projectBytes;
     projects.push({
       root: redact ? 'project-' + (project + 1) : root,
@@ -223,14 +245,14 @@ export async function audit(paths, { top = 0, topPackages = 0, largestPackages =
   // walk handles files that have no same-size peer in the projects.
   const copies = compare ? new StoreCopies(progress) : null;
   const lookupDevice = lookup ? directories.get(folders[0]).dev : undefined;
-  const compareProjects = () => compareContents(candidates.takeGroups(copies, lookupDevice), roots, { top, signal, packages, copies, progress });
+  const compareProjects = () => compareContents(candidates.takeGroups(copies, lookupDevice), roots, { top, signal, packages, copies, progress, copyTotals });
   const comparison = copies ? await compareProjects() : null;
   if (folders) {
     if (progress) await progress.stage('store');
     else verifyRoots(directories);
   }
   const store = folders ? await measureStore(folders, nodes, unique, {
-    signal, copies, progress, lookupDirectories: lookup ? directories : undefined,
+    signal, copies, progress, accept: scanEntry, lookupDirectories: lookup ? directories : undefined,
   }) : null;
   nodes.clear();
   if (copies) {
@@ -249,7 +271,10 @@ export async function audit(paths, { top = 0, topPackages = 0, largestPackages =
   if (linkScope) report.linkScope = scope.report();
   if (sharing) {
     report.sharedAcrossProjects = sharing.total(store);
-    for (const [index, project] of projects.entries()) project.sharing = sharing.row(index, store);
+    for (const [index, project] of projects.entries()) {
+      project.sharing = sharing.row(index, store);
+      if (copyTotals) project.sharing.extraCopyBytes = String(copyTotals[index]);
+    }
   }
   if (lookup) report.storeLookup = store;
   else if (store) report.store = store;
