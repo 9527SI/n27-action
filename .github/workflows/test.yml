@@ -1,0 +1,108 @@
+name: Test Action
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Storage audit on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Create two installed trees and a small pnpm store
+        id: sample
+        run: |
+          node -e "const fs = require('node:fs');
+          const dir = fs.mkdtempSync('example-');
+          const hash = require('node:crypto').createHash('sha512').update('shared').digest('hex');
+          const shard = dir + '/store/v10/files/' + hash.slice(0,2);
+          const web = dir + '/web/node_modules/lib', api = dir + '/api/node_modules/lib';
+          for (const folder of [web, api, shard, dir + '/store/v10/index']) fs.mkdirSync(folder, {recursive:true});
+          const file = shard + '/' + hash.slice(2);
+          fs.writeFileSync(file, 'shared');
+          fs.linkSync(file, web + '/first');
+          fs.linkSync(file, api + '/first');
+          fs.writeFileSync(api + '/copy', 'shared');
+          fs.writeFileSync(shard + '/unrelated', 'test');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'dir=' + dir + '\n')"
+      - name: Measure by file ID without hashing
+        id: links
+        uses: ./
+        with:
+          projects: |
+            ${{ steps.sample.outputs.dir }}/web
+            ${{ steps.sample.outputs.dir }}/api
+          links-only: 'true'
+          link-scope: 'true'
+          project-sharing: 'true'
+          max-unique-file-bytes: '12'
+      - name: Check selected content addresses
+        id: lookup
+        uses: ./
+        with:
+          projects: |
+            ${{ steps.sample.outputs.dir }}/web
+            ${{ steps.sample.outputs.dir }}/api
+          package: lib
+          expect-folder: present
+          lookup-store: ${{ steps.sample.outputs.dir }}/store
+          project-sharing: 'true'
+          max-store-copy-bytes: '6'
+      - name: Measure the entire store and separate copies
+        id: full
+        uses: ./
+        with:
+          projects: |
+            ${{ steps.sample.outputs.dir }}/web
+            ${{ steps.sample.outputs.dir }}/api
+          include-store: ${{ steps.sample.outputs.dir }}/store
+          compare-store: 'true'
+          max-combined-bytes: '16'
+          max-duplicate-bytes: '6'
+      - name: Verify all three reports and untouched input files
+        env:
+          LINKS: ${{ toJSON(steps.links.outputs) }}
+          LOOKUP: ${{ toJSON(steps.lookup.outputs) }}
+          FULL: ${{ toJSON(steps.full.outputs) }}
+          FIXTURE: ${{ steps.sample.outputs.dir }}
+        run: |
+          node -e "const assert = require('node:assert/strict');
+          const [links, lookup, full] = ['LINKS','LOOKUP','FULL'].map(key => JSON.parse(process.env[key]));
+          for (const r of [links,lookup,full]) {
+            assert.equal(r['unique-file-bytes'], '12');
+            assert.equal(r['logical-bytes'], '18');
+            assert.equal(r['hardlink-reuse-bytes'], '6');
+            assert.equal(r['over-budget'], 'false');
+          }
+          assert.equal(links['also-outside-bytes'], '6');
+          assert.equal(links['project-shared-bytes'], '6');
+          assert.ok(!links['duplicate-bytes']);
+          for (const r of [lookup, full]) {
+            assert.equal(r['duplicate-bytes'], '6');
+            assert.equal(r['store-copy-bytes'], '6');
+            assert.equal(r['store-shared-bytes'], '6');
+          }
+          assert.equal(lookup['store-lookup-addresses'], '1');
+          assert.equal(lookup['store-lookup-files'], '1');
+          assert.equal(lookup['folder-mismatches'], '0');
+          assert.ok(!lookup['combined-unique-file-bytes']);
+          assert.equal(full['combined-unique-file-bytes'], '16');
+          const fs = require('node:fs');
+          for (const path of ['web/node_modules/lib/first','api/node_modules/lib/first','api/node_modules/lib/copy']) {
+            assert.equal(fs.readFileSync(process.env.FIXTURE + '/' + path, 'utf8'), 'shared');
+          }"
+      - run: git diff --exit-code HEAD
