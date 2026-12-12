@@ -15,7 +15,7 @@ Put this step after your usual checkout and dependency installation. The default
 ~~~yaml
 - name: Measure installed dependencies
   id: disk
-  uses: 9527SI/n27-action@v1.0.0
+  uses: 9527SI/n27-action@v1.0.1
 ~~~
 
 You can use `${{ steps.disk.outputs.unique-file-bytes }}` in a later step. Use the [release commit](https://github.com/9527SI/n27-action/releases) instead of the tag to pin a reviewed revision.
@@ -41,7 +41,7 @@ Choose two directories that each contain a physical `node_modules`. This example
 
 ~~~yaml
 - name: Flag duplicate dependency growth
-  uses: 9527SI/n27-action@v1.0.0
+  uses: 9527SI/n27-action@v1.0.1
   with:
     projects: |
       apps/web
@@ -60,7 +60,7 @@ If your existing pnpm 10 store is inside the checkout, look up the selected cont
 ~~~yaml
 - name: Check compiler reuse
   id: compiler
-  uses: 9527SI/n27-action@v1.0.0
+  uses: 9527SI/n27-action@v1.0.1
   with:
     package: typescript
     expect-folder: present
