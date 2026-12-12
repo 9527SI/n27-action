@@ -52,9 +52,14 @@ async function compareContents(groups, roots, { top, signal, packages, copies, p
     for (const { file, bucket } of work) {
       stop.throwIfAborted();
       const key = copies ? await copies.project(file, buffer, stop) : await digest(file, buffer, stop, { progress });
-      if (key === null) continue;
       const { seen } = bucket;
-      if (copyTotals) {
+      // A partial folder scan can skip an unavailable file. Finalize the
+      // remaining verified matches even when that file finishes last.
+      if (key === null) {
+        if (packages && --bucket.remaining === 0) packages.collect(seen.values());
+        continue;
+      }
+      if (copyTotals && !packages) {
         if (seen.has(key)) duplicate += file.size;
         seen.set(key, assignExtra(copyTotals, seen.get(key), file.copyProject, file.size));
         continue;
@@ -68,9 +73,10 @@ async function compareContents(groups, roots, { top, signal, packages, copies, p
         relative(roots[file.project], file.path).split(sep).join('/');
       const group = seen.get(key);
       if (!group) {
-        seen.set(key, { bytes: 0n, copies: 1, example, size: file.size, owner: file.owner });
+        seen.set(key, { bytes: 0n, copies: 1, example, size: file.size, owner: file.owner, baseline: file.copyProject });
       } else {
         duplicate += file.size;
+        if (copyTotals) group.baseline = assignExtra(copyTotals, group.baseline, file.copyProject, file.size);
         group.bytes += file.size;
         group.copies++;
         if (group.owner !== file.owner) group.owner = undefined;
@@ -162,7 +168,7 @@ export function validateStoreComparison({ compareStore, includeStore, lookupStor
 export async function audit(paths, { top = 0, topPackages = 0, largestPackages = 0, linksOnly = false, linkScope = false,
   projectSharing = false, projectCopies = false, scanEntry = physicalEntries(), scanError, redact = false, signal, onProgress,
   includeStore, lookupStore, compareStore = false, package: packageName } = {}) {
-  if (projectCopies && (top || topPackages || linksOnly || !linkScope || !projectSharing)) {
+  if (projectCopies && (top || linksOnly || !linkScope || !projectSharing)) {
     throw new Error('Project copy ranking requires a full scan with project sharing and link scope.');
   }
   validateStoreComparison({ compareStore, includeStore, lookupStore, linksOnly });
