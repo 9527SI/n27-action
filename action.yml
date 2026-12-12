@@ -57,6 +57,14 @@ inputs:
     description: Optional decimal byte limit on duplicate copies on the same volume. Requires content hashing.
     required: false
     default: ''
+  max-package-bytes:
+    description: Optional byte limit per package name across projects and versions, counting file IDs once. Omit package.
+    required: false
+    default: ''
+  max-package-duplicate-bytes:
+    description: Optional byte limit on separate duplicate contents attributed to any one package. Requires hashing. Omit package.
+    required: false
+    default: ''
 outputs:
   projects:
     description: Number of distinct projects scanned.
@@ -98,6 +106,14 @@ outputs:
     description: Number of distinct nonempty project file IDs with separate matching copies in the store. Requires compare-store or lookup-store.
   store-copy-bytes:
     description: Project bytes matching the store on the same volume after excluding shared file IDs. Requires compare-store or lookup-store.
+  largest-package-bytes:
+    description: Largest file-ID byte count under one package name. Requires max-package-bytes.
+  unattributed-file-bytes:
+    description: File bytes without an unambiguous package name. Requires max-package-bytes.
+  largest-package-duplicate-bytes:
+    description: Most extra bytes attributed to one package name. Requires max-package-duplicate-bytes.
+  unattributed-duplicate-bytes:
+    description: Extra bytes without an unambiguous package name. Requires max-package-duplicate-bytes.
   over-budget:
     description: True when at least one measured total exceeds its configured limit.
 runs:

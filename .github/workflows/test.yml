@@ -50,6 +50,7 @@ jobs:
           link-scope: 'true'
           project-sharing: 'true'
           max-unique-file-bytes: '12'
+          max-package-bytes: '12'
       - name: Check selected content addresses
         id: lookup
         uses: ./
@@ -73,6 +74,8 @@ jobs:
           compare-store: 'true'
           max-combined-bytes: '16'
           max-duplicate-bytes: '6'
+          max-package-bytes: '12'
+          max-package-duplicate-bytes: '6'
       - name: Verify all three reports and untouched input files
         env:
           LINKS: ${{ toJSON(steps.links.outputs) }}
@@ -88,6 +91,13 @@ jobs:
             assert.equal(r['hardlink-reuse-bytes'], '6');
             assert.equal(r['over-budget'], 'false');
           }
+          for (const r of [links,full]) {
+            assert.equal(r['largest-package-bytes'], '12');
+            assert.equal(r['unattributed-file-bytes'], '0');
+          }
+          assert.ok(!links['largest-package-duplicate-bytes']);
+          assert.equal(full['largest-package-duplicate-bytes'], '6');
+          assert.equal(full['unattributed-duplicate-bytes'], '0');
           assert.equal(links['also-outside-bytes'], '6');
           assert.equal(links['project-shared-bytes'], '6');
           assert.ok(!links['duplicate-bytes']);

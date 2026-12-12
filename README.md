@@ -15,7 +15,7 @@ Put this step after your usual checkout and dependency installation. The default
 ~~~yaml
 - name: Measure installed dependencies
   id: disk
-  uses: 9527SI/n27-action@v1.0.1
+  uses: 9527SI/n27-action@v1.1.0
 ~~~
 
 You can use `${{ steps.disk.outputs.unique-file-bytes }}` in a later step. Use the [release commit](https://github.com/9527SI/n27-action/releases) instead of the tag to pin a reviewed revision.
@@ -41,7 +41,7 @@ Choose two directories that each contain a physical `node_modules`. This example
 
 ~~~yaml
 - name: Flag duplicate dependency growth
-  uses: 9527SI/n27-action@v1.0.1
+  uses: 9527SI/n27-action@v1.1.0
   with:
     projects: |
       apps/web
@@ -60,7 +60,7 @@ If your existing pnpm 10 store is inside the checkout, look up the selected cont
 ~~~yaml
 - name: Check compiler reuse
   id: compiler
-  uses: 9527SI/n27-action@v1.0.1
+  uses: 9527SI/n27-action@v1.1.0
   with:
     package: typescript
     expect-folder: present
@@ -69,6 +69,22 @@ If your existing pnpm 10 store is inside the checkout, look up the selected cont
 ~~~
 
 Check `store-shared-bytes` as well. Zero separate matches alone cannot establish sharing. The lookup skips other volumes, empty files and nonstandard store paths. To count a whole store, use `include-store` and optionally `compare-store: 'true'` instead. Never copy a store into your checkout for this check.
+
+## Catch one dependency growing
+
+Large packages can stay hidden under a generous overall budget. With v1.1.0 or later, choose a maximum per package name. For example, allow 32 MiB per package and at most 4 MiB in extra copies of any one package.
+
+~~~yaml
+- name: Check individual dependencies
+  uses: 9527SI/n27-action@v1.1.0
+  with:
+    max-package-bytes: '33554432'
+    max-package-duplicate-bytes: '4194304'
+~~~
+
+N27 groups all versions of each installed package name across the selected projects. It counts each file ID once. Duplicate contents count against a package only if the entire group belongs to that name. The largest package and the package with the most extra bytes can differ. Neither name appears in the job summary.
+
+Keep a total budget too. For example, a shared license file with two package owners counts toward the overall limit but neither individual limit. The summary shows bytes that could not be attributed to one owner.
 
 ## Inputs
 
@@ -89,6 +105,8 @@ All inputs are optional. Boolean inputs default to `'false'`. Limits use unsigne
 | `max-duplicate-bytes` | Limit equal-content bytes in extra files on the same volume |
 | `max-combined-bytes` | With `include-store`, limit project and store bytes together, counting shared IDs once |
 | `max-store-copy-bytes` | With `compare-store` or `lookup-store`, limit separate project bytes that match the store |
+| `max-package-bytes` | File bytes per package name, counting each file ID once. Supports `links-only`. Omit `package`. |
+| `max-package-duplicate-bytes` | Extra bytes per package name on the same volume. Requires a full scan. Omit `package`. |
 
 ## Outputs
 
@@ -103,6 +121,8 @@ All byte totals are decimal strings. A metric that was not requested is empty. A
 | Store | `store-unique-file-bytes`, `store-shared-bytes`, `combined-unique-file-bytes` |
 | Targeted lookup | `store-lookup-addresses`, `store-lookup-files` |
 | Separate matches | `store-copy-files`, `store-copy-bytes` |
+| Package sizes | `largest-package-bytes`, `unattributed-file-bytes` |
+| Package duplicates | `largest-package-duplicate-bytes`, `unattributed-duplicate-bytes` |
 | Limits | `over-budget` is `true` when any byte limit is exceeded. Folder rules are checked separately |
 
 ## Privacy and permissions

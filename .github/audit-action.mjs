@@ -122,7 +122,7 @@ async function run(env) {
       error = 'Set ' + name + ' to a nonnegative decimal byte count or omit it.';
       if (value) limits[key] = parseBudget(value);
     }
-    const { limit, uniqueLimit, combinedLimit, storeCopyLimit } = limits;
+    const { limit, uniqueLimit, combinedLimit, storeCopyLimit, packageLimit, packageDuplicateLimit } = limits;
     error = 'Provide include-store with max-combined-bytes.';
     const storeInput = env['INPUT_INCLUDE-STORE']?.trim();
     const lookupInput = env['INPUT_LOOKUP-STORE']?.trim();
@@ -130,7 +130,7 @@ async function run(env) {
     error = 'Set links-only to true or false. Duplicate budgets require a full scan.';
     const mode = (env['INPUT_LINKS-ONLY'] ?? 'false').trim().toLowerCase();
     const linksOnly = mode === 'true';
-    if (!['true', 'false'].includes(mode) || (linksOnly && limit !== undefined)) throw new Error();
+    if (!['true', 'false'].includes(mode) || (linksOnly && (limit !== undefined || packageDuplicateLimit !== undefined))) throw new Error();
     error = 'Set compare-store to true or false. Comparing contents requires include-store and a full scan.';
     const compare = (env['INPUT_COMPARE-STORE'] ?? 'false').trim().toLowerCase();
     const compareStore = compare === 'true';
@@ -148,6 +148,8 @@ async function run(env) {
     error = 'Choose an exact package name without paths, globs or version ranges.';
     const packageName = env.INPUT_PACKAGE?.trim() || undefined;
     if (packageName && !isPackageName(packageName)) throw new Error();
+    error = 'Omit package with max-package-bytes or max-package-duplicate-bytes. Use the total budgets for a single package.';
+    if (packageName && (packageLimit !== undefined || packageDuplicateLimit !== undefined)) throw new Error();
     error = 'Set expect-folder to present or absent and provide package.';
     const expectFolder = env['INPUT_EXPECT-FOLDER']?.trim() || undefined;
     validateFolderRule(expectFolder, packageName);
@@ -158,6 +160,7 @@ async function run(env) {
     const lookupStore = lookupInput ? directories(env.GITHUB_WORKSPACE, lookupInput, true)[0] : undefined;
     error = 'N27 could not finish the audit. Check installed node_modules, permissions and concurrent writes.';
     const result = await audit(projects, {
+      largestPackages: Number(packageLimit !== undefined), topPackages: Number(packageDuplicateLimit !== undefined),
       redact: true, linksOnly, linkScope: scope === 'true', projectSharing: sharing === 'true', includeStore, lookupStore, compareStore, package: packageName,
     });
     const budgets = checkBudgets(result, limits);
@@ -194,6 +197,14 @@ async function run(env) {
         'store-copy-files': copies.files,
         'store-copy-bytes': copies.bytes,
       }),
+      ...(budgets.packageSize && {
+        'largest-package-bytes': budgets.packageSize.bytes,
+        'unattributed-file-bytes': result.unattributedUniqueFileBytes,
+      }),
+      ...(budgets.packageDuplicates && {
+        'largest-package-duplicate-bytes': budgets.packageDuplicates.bytes,
+        'unattributed-duplicate-bytes': result.unattributedDuplicateBytes,
+      }),
       ...(folders && { 'folder-mismatches': folders.count }),
       'over-budget': budgets.over,
     };
@@ -217,10 +228,22 @@ async function run(env) {
       '| Already hard-linked | ' + result.hardlinkReuseBytes + ' | — |',
       '| Extra copies on the same volume | ' + (result.sameVolumeDuplicateBytes ?? 'Not measured') +
         ' | ' + showLimit(limit, budgets.duplicate) + ' |',
+      ...(budgets.packageSize ? [
+        '| Largest package by file ID | ' + budgets.packageSize.bytes + ' | ' + showLimit(packageLimit, budgets.packageSize.over) + ' |',
+        '| File bytes without one package owner | ' + result.unattributedUniqueFileBytes + ' | — |',
+      ] : []),
+      ...(budgets.packageDuplicates ? [
+        '| Most extra bytes in one package | ' + budgets.packageDuplicates.bytes + ' | ' +
+          showLimit(packageDuplicateLimit, budgets.packageDuplicates.over) + ' |',
+        '| Extra bytes without one package owner | ' + result.unattributedDuplicateBytes + ' | — |',
+      ] : []),
       ...(result.store ? ['| Projects and store | ' + result.store.combinedUniqueFileBytes +
         ' | ' + showLimit(combinedLimit, budgets.combined) + ' |'] : []),
       ...(copies ? ['| Separate project copies matching the store (' + copies.files + ') | ' + copies.bytes +
         ' | ' + showLimit(storeCopyLimit, budgets.storeCopies) + ' |'] : []), '',
+      ...(budgets.packageSize || budgets.packageDuplicates ? [
+        'Per-package limits group versions by name. Bytes without one owner still count toward global limits.', '',
+      ] : []),
       ...(copies ? ['Same-volume store matches may overlap duplicate bytes. Do not add them together.', ''] : []),
       ...summaryDetails(result),
       'Read-only scan. File lengths cannot measure copy-on-write sharing or predict free space.',
@@ -228,6 +251,8 @@ async function run(env) {
     console.log('N27 measured ' + result.uniqueFileBytes + ' bytes by unique file ID across ' + metrics.files + ' file paths.');
     if (budgets.duplicate) console.error('::error::N27 duplicate bytes exceeded the limit of ' + limit + ' bytes.');
     if (budgets.unique) console.error('::error::N27 unique file bytes exceeded the limit of ' + uniqueLimit + ' bytes.');
+    if (budgets.packageSize?.over) console.error('::error::N27 file bytes in one package exceeded the limit of ' + packageLimit + ' bytes.');
+    if (budgets.packageDuplicates?.over) console.error('::error::N27 duplicate bytes in one package exceeded the limit of ' + packageDuplicateLimit + ' bytes.');
     if (budgets.combined) console.error('::error::N27 combined project and store bytes exceeded the limit of ' + combinedLimit + ' bytes.');
     if (budgets.storeCopies) console.error('::error::N27 separate store copy bytes exceeded the limit of ' + storeCopyLimit + ' bytes.');
     if (folders?.count) {

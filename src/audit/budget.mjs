@@ -3,6 +3,8 @@ export const budgetFlags = Object.freeze({
   '--max-unique-file-bytes': 'uniqueLimit',
   '--max-combined-bytes': 'combinedLimit',
   '--max-store-copy-bytes': 'storeCopyLimit',
+  '--max-package-bytes': 'packageLimit',
+  '--max-package-duplicate-bytes': 'packageDuplicateLimit',
 });
 
 export function parseBudget(value) {
@@ -12,9 +14,17 @@ export function parseBudget(value) {
   return BigInt(value);
 }
 
-// A missing measurement is never zero. Both file-ID budgets work without
-// reading file contents. Only the combined one counts the whole store.
-export function checkBudgets(report, { limit, uniqueLimit, combinedLimit, storeCopyLimit } = {}) {
+// Both rankings are sorted by descending byte count before truncation.
+// An empty ranking means no attributed bytes. An absent one was never measured.
+function packageBudget(rows, key, limit) {
+  if (limit === undefined) return;
+  if (!Array.isArray(rows)) throw new Error('A package budget requires the corresponding package ranking.');
+  const bytes = rows.length ? rows[0][key] : '0';
+  return { bytes, over: BigInt(bytes) > limit };
+}
+
+export function checkBudgets(report, { limit, uniqueLimit, combinedLimit, storeCopyLimit,
+  packageLimit, packageDuplicateLimit } = {}) {
   if (limit !== undefined && report.sameVolumeDuplicateBytes === null) {
     throw new Error('A duplicate budget requires a full audit.');
   }
@@ -29,7 +39,13 @@ export function checkBudgets(report, { limit, uniqueLimit, combinedLimit, storeC
   const duplicate = limit !== undefined && BigInt(report.sameVolumeDuplicateBytes) > limit;
   const unique = uniqueLimit !== undefined && BigInt(report.uniqueFileBytes) > uniqueLimit;
   const combined = combinedLimit !== undefined && BigInt(report.store.combinedUniqueFileBytes) > combinedLimit;
-  return { duplicate, unique, combined, storeCopies, over: duplicate || unique || combined || storeCopies };
+  const size = packageBudget(report.largestPackages, 'uniqueFileBytes', packageLimit);
+  const extra = packageBudget(report.topPackages, 'duplicateBytes', packageDuplicateLimit);
+  return {
+    duplicate, unique, combined, storeCopies,
+    ...(size && { packageSize: size }), ...(extra && { packageDuplicates: extra }),
+    over: duplicate || unique || combined || storeCopies || Boolean(size?.over || extra?.over),
+  };
 }
 
 export function validateFolderRule(rule, filtered) {

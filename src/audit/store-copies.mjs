@@ -35,6 +35,9 @@ export class StoreCopies {
     if (!file.ino) return digest(file, buffer, signal, { progress: this.#progress });
     const address = createHash('sha512');
     const hash = await digest(file, buffer, signal, { address, progress: this.#progress });
+    // A folder scan may skip a locked file. An unused hash state would
+    // otherwise probe the empty-content address, regardless of file size.
+    if (hash === null) return null;
     const id = file.dev + ':' + address.digest('hex');
     let group = this.#groups.get(id);
     if (!group) {
